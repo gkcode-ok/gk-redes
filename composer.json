@@ -1,0 +1,24 @@
+{
+    "name": "gkcode-ok/gk-redes",
+    "description": "Integración de redes sociales para aplicaciones Laravel y Vue",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.2",
+        "illuminate/support": "^10.0|^11.0|^12.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "GKCode\\Redes\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "GKCode\\Redes\\RedesServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
