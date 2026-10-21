@@ -14,7 +14,7 @@
       <div class="social-title">
         <span class="social-title__heading">Conexiones Redes Sociales</span>
         <span class="social-title__caption"
-          >Facebook, Instagram y LinkedIn por OAuth (Socialite)</span
+          >Facebook e Instagram por OAuth (Socialite)</span
         >
       </div>
     </template>
@@ -162,7 +162,6 @@ const snackbar = reactive({ show: false, text: "", color: "success" });
 const redesPublicables = [
   { label: "Facebook", value: "facebook" },
   { label: "Instagram", value: "instagram" },
-  { label: "LinkedIn", value: "linkedin" },
 ];
 const publishTest = reactive({
   red: "facebook",

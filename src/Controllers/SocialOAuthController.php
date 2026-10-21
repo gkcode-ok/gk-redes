@@ -11,7 +11,7 @@ use App\Http\Controllers\Controller;
 
 class SocialOAuthController extends Controller
 {
-    private const REDES_OAUTH = ['facebook', 'instagram', 'linkedin'];
+    private const REDES_OAUTH = ['facebook', 'instagram'];
 
     public function redirect(Request $request, string $red)
     {
@@ -27,10 +27,8 @@ class SocialOAuthController extends Controller
             return $this->redirectToInstagram($request);
         }
 
-        $driver = $red === 'linkedin' ? 'linkedin-openid' : 'facebook';
-
         /** @var \Laravel\Socialite\Two\AbstractProvider $socialite */
-        $socialite = Socialite::driver($driver);
+        $socialite = Socialite::driver('facebook');
         $socialite->scopes($this->scopesForRed($red));
         $socialite->redirectUrl(route('RedesSociales.oauth.callback', ['red' => $red]));
 
@@ -60,10 +58,8 @@ class SocialOAuthController extends Controller
             abort(403, 'Usuario no autenticado.');
         }
 
-        $driver = $red === 'linkedin' ? 'linkedin-openid' : 'facebook';
-
         /** @var \Laravel\Socialite\Two\AbstractProvider $provider */
-        $provider = Socialite::driver($driver);
+        $provider = Socialite::driver('facebook');
         $provider->redirectUrl(route('RedesSociales.oauth.callback', ['red' => $red]));
         try {
             $oauthUser = $provider->user();
@@ -93,31 +89,6 @@ class SocialOAuthController extends Controller
                     ? now()->addSeconds((int) $tokenExchange['expires_in'])
                     : $tokenExpiresAt;
             }
-        }
-
-        if ($red === 'linkedin') {
-            $linkedinId = (string) ($oauthUser->id ?? '');
-            $nombre = $oauthUser->name ?: ($oauthUser->nickname ?: 'LinkedIn');
-            $urn = str_starts_with($linkedinId, 'urn:li:person:') ? $linkedinId : 'urn:li:person:' . $linkedinId;
-
-            $this->upsertConnection([
-                'user_id' => $userId,
-                'red' => 'linkedin',
-                'nombre_conexion' => $nombre,
-                'identificador' => $urn,
-                'access_token' => $oauthUser->token,
-                'refresh_token' => $oauthUser->refreshToken,
-                'oauth_provider' => 'linkedin-openid',
-                'token_expires_at' => !empty($oauthUser->expiresIn) ? now()->addSeconds((int) $oauthUser->expiresIn) : null,
-                'url_perfil' => $oauthUser->user['profilePicture'] ?? null,
-                'estado' => 1,
-                'metadatos' => [
-                    'oauth_user' => $oauthUser->user,
-                ],
-                'ultimo_sync_at' => now(),
-            ]);
-
-            return redirect('/home');
         }
 
         // FIX: antes se pedía una sola página vía Http::get() sin seguir "paging.next".
@@ -373,12 +344,6 @@ class SocialOAuthController extends Controller
                 'instagram_business_content_publish',
                 'instagram_business_manage_messages',
                 'instagram_business_manage_comments',
-            ],
-            'linkedin' => [
-                'openid',
-                'profile',
-                'email',
-                'w_member_social',
             ],
             default => [],
         };

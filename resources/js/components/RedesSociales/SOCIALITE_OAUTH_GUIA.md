@@ -1,6 +1,6 @@
 # Redes Sociales con Socialite
 
-Esta guia describe los flujos OAuth de Facebook, Instagram y LinkedIn.
+Esta guia describe los flujos OAuth de Facebook e Instagram.
 
 ## Requisitos
 
@@ -12,9 +12,6 @@ Configurar estas variables en tu archivo .env:
 - INSTAGRAM_CLIENT_ID
 - INSTAGRAM_CLIENT_SECRET
 - INSTAGRAM_REDIRECT_URI
-- LINKEDIN_CLIENT_ID
-- LINKEDIN_CLIENT_SECRET
-- LINKEDIN_REDIRECT_URI
 
 Base local usada en este proyecto:
 
@@ -24,7 +21,7 @@ Base local usada en este proyecto:
 
 1. Entrar a la pantalla de Redes Sociales.
 2. Pulsar Conectar o Reconectar en la tarjeta de la red.
-3. Facebook y LinkedIn usan Socialite; Instagram abre Business Login en instagram.com.
+3. Facebook usa Socialite; Instagram abre Business Login en instagram.com.
 4. Completar el consentimiento. El callback guarda o actualiza la conexion del usuario.
 
 Instagram usa las credenciales de **Instagram API with Instagram Login**, no las de
@@ -45,7 +42,6 @@ Desde el panel de Redes Sociales puedes publicar prueba real:
 
 - Facebook: mensaje y enlace opcional
 - Instagram: mensaje y imagen_url publica obligatoria
-- LinkedIn: mensaje, enlace opcional
 
 ## Notas de permisos
 
@@ -59,7 +55,6 @@ consulta Messenger Platform mediante un PAGE_ID y Page Access Token; falta integ
 ella el endpoint de conversaciones de Instagram Login. Para cuentas de terceros, Meta
 puede exigir Advanced Access y App Review. La app debe ser de tipo Business y tener
 configurado el producto Instagram API with Instagram Login.
-LinkedIn requiere alcance social para publicar en nombre del usuario.
 
 ## Migracion de datos
 

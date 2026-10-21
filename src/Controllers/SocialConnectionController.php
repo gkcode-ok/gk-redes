@@ -61,7 +61,7 @@ class SocialConnectionController extends BaseController
         $userId = $this->currentUserId($request);
 
         $campos = Validator::make($payload, [
-            'red' => ['required', 'string', Rule::in(['facebook', 'instagram', 'tiktok', 'linkedin'])],
+            'red' => ['required', 'string', Rule::in(['facebook', 'instagram', 'tiktok'])],
             'nombre_conexion' => ['required', 'string', 'max:120'],
             'identificador' => [
                 'nullable',
@@ -121,7 +121,7 @@ class SocialConnectionController extends BaseController
         $payload = $this->normalizePayload($request->all());
 
         $campos = Validator::make($payload, [
-            'red' => ['required', 'string', Rule::in(['facebook', 'instagram', 'tiktok', 'linkedin'])],
+            'red' => ['required', 'string', Rule::in(['facebook', 'instagram', 'tiktok'])],
             'nombre_conexion' => ['required', 'string', 'max:120'],
             'identificador' => [
                 'nullable',
@@ -674,7 +674,7 @@ class SocialConnectionController extends BaseController
     public function publicarPrueba(Request $request)
     {
         $campos = Validator::make($request->all(), [
-            'red' => ['required', Rule::in(['facebook', 'instagram', 'linkedin'])],
+            'red' => ['required', Rule::in(['facebook', 'instagram'])],
             'conexion_id' => ['nullable', 'integer', 'exists:social_connections,id'],
             'mensaje' => ['required', 'string', 'max:1500'],
             'enlace' => ['nullable', 'url', 'max:255'],
@@ -685,10 +685,6 @@ class SocialConnectionController extends BaseController
 
         if ($campos['red'] === 'facebook') {
             return $this->publicarPruebaFacebook($request);
-        }
-
-        if ($campos['red'] === 'linkedin') {
-            return $this->publicarPruebaLinkedIn($request, $campos);
         }
 
         return $this->publicarPruebaInstagram($campos);
@@ -1233,76 +1229,6 @@ class SocialConnectionController extends BaseController
         ];
     }
 
-    private function publicarPruebaLinkedIn(Request $request, array $campos): array
-    {
-        $conexion = $this->queryByUser($request)
-            ->where('red', 'linkedin')
-            ->where('estado', 1)
-            ->when(!empty($campos['conexion_id']), function ($query) use ($campos) {
-                $query->where('id', (int) $campos['conexion_id']);
-            })
-            ->orderByDesc('id')
-            ->first();
-
-        if (!$conexion || empty($conexion->access_token)) {
-            return ['status' => -1, 'descripcion' => 'No hay una conexion activa de LinkedIn con token para publicar.'];
-        }
-
-        $payload = [
-            'author' => $conexion->identificador,
-            'commentary' => $campos['mensaje'],
-            'visibility' => 'PUBLIC',
-            'distribution' => [
-                'feedDistribution' => 'MAIN_FEED',
-                'targetEntities' => [],
-                'thirdPartyDistributionChannels' => [],
-            ],
-            'lifecycleState' => 'PUBLISHED',
-            'isReshareDisabledByAuthor' => false,
-        ];
-
-        if (!empty($campos['enlace'])) {
-            $payload['content'] = [
-                'article' => [
-                    'source' => $campos['enlace'],
-                    'title' => 'Publicacion desde GK Nexora',
-                ],
-            ];
-        }
-
-        $response = Http::withToken($conexion->access_token)
-            ->withHeaders([
-                'LinkedIn-Version' => (string) config('services.linkedin-openid.version', '202601'),
-                'X-Restli-Protocol-Version' => '2.0.0',
-            ])
-            ->post('https://api.linkedin.com/rest/posts', $payload);
-
-        $body = $response->json();
-        if (!$response->successful()) {
-            return [
-                'status' => -1,
-                'descripcion' => 'LinkedIn rechazo la publicacion.',
-                'data' => [
-                    'conexion_id' => $conexion->id,
-                    'http_status' => $response->status(),
-                    'error' => $body['message'] ?? $body['serviceErrorCode'] ?? 'Error desconocido',
-                    'raw' => $body,
-                ],
-            ];
-        }
-
-        return [
-            'status' => 0,
-            'descripcion' => 'Publicacion de prueba enviada a LinkedIn.',
-            'data' => [
-                'conexion_id' => $conexion->id,
-                'linkedin_post_id' => $response->header('x-restli-id') ?? ($body['id'] ?? null),
-                'raw' => $body,
-            ],
-        ];
-    }
-
-    
     private function resolveInstagramBusinessId(SocialConnection $conexion): array
     {
         $metaInstagramId = trim((string) data_get($conexion->metadatos, 'instagram.id', ''));

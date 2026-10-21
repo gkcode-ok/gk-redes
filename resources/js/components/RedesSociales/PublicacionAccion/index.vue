@@ -124,7 +124,7 @@ const props = defineProps({
 const loading = ref(false);
 const snackbar = reactive({ show: false, text: "", color: "success" });
 
-const redesPermitidas = ["facebook", "instagram", "linkedin"];
+const redesPermitidas = ["facebook", "instagram"];
 
 const isDisabled = computed(() => {
   return props.disabled || loading.value;

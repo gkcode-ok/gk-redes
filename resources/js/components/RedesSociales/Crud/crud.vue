@@ -146,7 +146,6 @@ const page = ref("/home/RedesSociales/data");
 const redes = [
   { label: "Facebook", value: "facebook" },
   { label: "Instagram", value: "instagram" },
-  { label: "LinkedIn", value: "linkedin" },
 ];
 const tiposAccion = [
   { label: "Boton", value: "button" },

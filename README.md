@@ -1,6 +1,6 @@
 # GK-Redes (`gkcode-ok/gk-redes`)
 
-Paquete de integración de Redes Sociales (**Facebook**, **Instagram Business** y **LinkedIn**) mediante OAuth 2.0 y Graph API para proyectos basados en **GK Nexora** (Laravel + Vue 3).
+Paquete de integración de Redes Sociales (**Facebook** e **Instagram Business**) mediante OAuth 2.0 y Graph API para proyectos basados en **GK Nexora** (Laravel + Vue 3).
 
 ---
 
@@ -68,7 +68,7 @@ php artisan vendor:publish --tag=redes-config
 ## ⚙️ 3. Configuración de Servicios y Variables de Entorno (`.env`)
 
 ### A. Verificar `config/services.php`
-Asegúrate de que en el archivo `config/services.php` del proyecto principal estén presentes los bloques `facebook`, `instagram` y `linkedin-openid`:
+Asegúrate de que en el archivo `config/services.php` del proyecto principal estén presentes los bloques `facebook` e `instagram`:
 
 ```php
 'facebook' => [
@@ -83,17 +83,10 @@ Asegúrate de que en el archivo `config/services.php` del proyecto principal est
     'redirect' => env('INSTAGRAM_REDIRECT_URI') ?: rtrim((string) env('APP_URL'), '/') . '/home/RedesSociales/oauth/instagram/callback',
     'graph_version' => env('INSTAGRAM_GRAPH_VERSION', 'v25.0'),
 ],
-
-'linkedin-openid' => [
-    'client_id' => env('LINKEDIN_CLIENT_ID'),
-    'client_secret' => env('LINKEDIN_CLIENT_SECRET'),
-    'redirect' => env('LINKEDIN_REDIRECT_URI') ?: rtrim((string) env('APP_URL'), '/') . '/home/RedesSociales/oauth/linkedin/callback',
-    'version' => env('LINKEDIN_VERSION', '202601'),
-],
 ```
 
 ### B. Variables en `.env`
-Agrega las credenciales de tus aplicaciones de Meta y LinkedIn en el archivo `.env` del proyecto:
+Agrega las credenciales de tus aplicaciones de Meta en el archivo `.env` del proyecto:
 
 ```dotenv
 FACEBOOK_CLIENT_ID=tu_app_id_facebook
@@ -104,11 +97,6 @@ INSTAGRAM_CLIENT_ID=tu_app_id_instagram
 INSTAGRAM_CLIENT_SECRET=tu_app_secret_instagram
 INSTAGRAM_REDIRECT_URI="${APP_URL}/home/RedesSociales/oauth/instagram/callback"
 INSTAGRAM_GRAPH_VERSION=v25.0
-
-LINKEDIN_CLIENT_ID=tu_client_id_linkedin
-LINKEDIN_CLIENT_SECRET=tu_client_secret_linkedin
-LINKEDIN_REDIRECT_URI="${APP_URL}/home/RedesSociales/oauth/linkedin/callback"
-LINKEDIN_VERSION=202601
 ```
 
 ---
@@ -177,7 +165,7 @@ Todas las rutas se registran bajo el prefijo `/home/RedesSociales` con los middl
 | :--- | :--- | :--- | :--- |
 | `GET/POST/PUT/DELETE` | `/home/RedesSociales/data` | `RedesSociales.data.*` | CRUD de conexiones sociales |
 | `GET` | `/home/RedesSociales/combo` | `RedesSociales.combo` | Listado de conexiones activas |
-| `GET` | `/home/RedesSociales/oauth/{red}/redirect` | `RedesSociales.oauth.redirect` | Inicio del flujo OAuth (`facebook`, `instagram`, `linkedin`) |
+| `GET` | `/home/RedesSociales/oauth/{red}/redirect` | `RedesSociales.oauth.redirect` | Inicio del flujo OAuth (`facebook`, `instagram`) |
 | `GET` | `/home/RedesSociales/oauth/{red}/callback` | `RedesSociales.oauth.callback` | Callback de autorización OAuth |
 | `POST` | `/home/RedesSociales/publicar-prueba` | `RedesSociales.publicarPrueba` | Publicación en muros/feeds (imagen simple, carrusel o enlace) |
 | `PUT` | `/home/RedesSociales/desconectar/{id}` | `RedesSociales.desconectar` | Desconexión y revocación local de credenciales |
