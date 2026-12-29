@@ -42,7 +42,8 @@
       <div class="mb-3">
         <div class="section-label">ESTADO</div>
         <v-select
-          v-model="conversation.status"
+          :model-value="conversation.status"
+          @update:model-value="$emit('update-status', $event)"
           :items="statusOptions"
           density="compact"
           variant="outlined"
@@ -150,21 +151,19 @@ const props = defineProps({
   },
 });
 
-defineEmits(['update-notes']);
+const emit = defineEmits(['update-notes', 'update-status', 'remove-tag']);
 
 const dialog = ref(false);
 const statusOptions = ['Sin clasificar', 'Nuevo', 'En seguimiento', 'Cliente', 'Cerrado'];
 
 function removeTag(tag) {
-  if (props.conversation?.tags) {
-    props.conversation.tags = props.conversation.tags.filter((item) => item !== tag);
-  }
+  emit('remove-tag', tag);
 }
 </script>
 
 <style scoped>
 .details-panel {
-  var(--surface-canvas): #0e1318;
+  --surface-canvas: #0e1318;
   --surface-panel: #161c24;
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-soft: rgba(255, 255, 255, 0.14);

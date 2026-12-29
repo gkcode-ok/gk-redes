@@ -2,18 +2,35 @@
 
 namespace GKCode\Redes\Controllers;
 
+use App\Http\Controllers\BaseController;
 use GKCode\Redes\Models\SocialConnection;
+use GKCode\Redes\Services\MetaGraphService;
+use Illuminate\Http\Client\Pool;
+use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Validator;
-use Intervention\Image\Laravel\Facades\Image as InterventionImage;
-use App\Http\Controllers\BaseController;
 use Illuminate\Validation\Rule;
+use Intervention\Image\Laravel\Facades\Image as InterventionImage;
 
 class SocialConnectionController extends BaseController
 {
     protected $modelo = 'Conexion de red social';
     protected $mainModel = SocialConnection::class;
+
+    private const SCOPE_EXPECTED = 'pages_show_list,pages_read_engagement,pages_manage_metadata,pages_manage_posts,instagram_manage_messages';
+    private const CONVERSATION_FIELDS = 'id,updated_time,participants{id,name,username},messages{id,message,created_time,from,to}';
+
+    private function meta(): MetaGraphService
+    {
+        return app(MetaGraphService::class);
+    }
+
+    private function http()
+    {
+        return Http::timeout($this->meta()->httpTimeout());
+    }
 
     public function index()
     {
@@ -60,37 +77,14 @@ class SocialConnectionController extends BaseController
         $payload = $this->normalizePayload($request->all());
         $userId = $this->currentUserId($request);
 
-        $campos = Validator::make($payload, [
-            'red' => ['required', 'string', Rule::in(['facebook', 'instagram', 'tiktok'])],
-            'nombre_conexion' => ['required', 'string', 'max:120'],
-            'identificador' => [
-                'nullable',
-                'string',
-                'max:150',
-                Rule::requiredIf(($payload['red'] ?? null) === 'facebook'),
-            ],
-            'app_id' => ['nullable', 'string', 'max:200'],
-            'app_secret' => ['nullable', 'string'],
-            'access_token' => ['nullable', 'string'],
-            'refresh_token' => ['nullable', 'string'],
-            'webhook_url' => ['nullable', 'url', 'max:255'],
-            'url_perfil' => ['nullable', 'url', 'max:255'],
-            'tipo_accion_publicar' => ['required', Rule::in(['button', 'link', 'icon'])],
-            'texto_accion_publicar' => ['nullable', 'string', 'max:120'],
-            'enlace_accion_publicar' => ['nullable', 'url', 'max:255'],
-            'estado' => ['required', 'boolean'],
-            'metadatos' => ['nullable', 'array'],
-            'ultimo_sync_at' => ['nullable', 'date'],
-        ])->validate();
+        $campos = Validator::make(
+            $payload,
+            $this->connectionRules($payload, $userId),
+            ['nombre_conexion.unique' => 'Ya existe una conexion con ese nombre para esta red.']
+        )->validate();
 
-        if (($campos['red'] ?? null) === 'facebook') {
-            $pageId = trim((string) ($campos['identificador'] ?? ''));
-            if ($pageId === '' || strtolower($pageId) === 'me') {
-                return [
-                    'status' => -1,
-                    'descripcion' => 'Para Facebook, identificador debe ser el PAGE_ID y no puede ser "me".',
-                ];
-            }
+        if ($error = $this->invalidFacebookPageId($campos)) {
+            return $error;
         }
 
         $campos['user_id'] = $userId;
@@ -120,37 +114,14 @@ class SocialConnectionController extends BaseController
 
         $payload = $this->normalizePayload($request->all());
 
-        $campos = Validator::make($payload, [
-            'red' => ['required', 'string', Rule::in(['facebook', 'instagram', 'tiktok'])],
-            'nombre_conexion' => ['required', 'string', 'max:120'],
-            'identificador' => [
-                'nullable',
-                'string',
-                'max:150',
-                Rule::requiredIf(($payload['red'] ?? null) === 'facebook'),
-            ],
-            'app_id' => ['nullable', 'string', 'max:200'],
-            'app_secret' => ['nullable', 'string'],
-            'access_token' => ['nullable', 'string'],
-            'refresh_token' => ['nullable', 'string'],
-            'webhook_url' => ['nullable', 'url', 'max:255'],
-            'url_perfil' => ['nullable', 'url', 'max:255'],
-            'tipo_accion_publicar' => ['required', Rule::in(['button', 'link', 'icon'])],
-            'texto_accion_publicar' => ['nullable', 'string', 'max:120'],
-            'enlace_accion_publicar' => ['nullable', 'url', 'max:255'],
-            'estado' => ['required', 'boolean'],
-            'metadatos' => ['nullable', 'array'],
-            'ultimo_sync_at' => ['nullable', 'date'],
-        ])->validate();
+        $campos = Validator::make(
+            $payload,
+            $this->connectionRules($payload, (int) $obj->user_id, (int) $obj->id),
+            ['nombre_conexion.unique' => 'Ya existe una conexion con ese nombre para esta red.']
+        )->validate();
 
-        if (($campos['red'] ?? null) === 'facebook') {
-            $pageId = trim((string) ($campos['identificador'] ?? ''));
-            if ($pageId === '' || strtolower($pageId) === 'me') {
-                return [
-                    'status' => -1,
-                    'descripcion' => 'Para Facebook, identificador debe ser el PAGE_ID y no puede ser "me".',
-                ];
-            }
+        if ($error = $this->invalidFacebookPageId($campos)) {
+            return $error;
         }
 
         $obj->update($campos);
@@ -213,13 +184,10 @@ class SocialConnectionController extends BaseController
             ];
         }
 
-        $meta = $conexion->metadatos ?? [];
-        $instagram = $meta['instagram'] ?? [];
-        $instagramId = trim((string) ($instagram['id'] ?? $conexion->identificador));
-        $pageId = trim((string) data_get($meta, 'page.id', ''));
-
         $conexionRefresh = $this->ensureFreshMetaConnection($conexion);
         if (($conexionRefresh['ok'] ?? false) !== true) {
+            $instagram = $conexion->metadatos['instagram'] ?? [];
+
             return [
                 'status' => -1,
                 'descripcion' => $conexionRefresh['descripcion'] ?? 'No se pudo validar la conexion de Instagram Business.',
@@ -227,7 +195,7 @@ class SocialConnectionController extends BaseController
                 'meta' => [
                     'connected' => true,
                     'connection_id' => $conexion->id,
-                    'instagram_id' => $instagramId,
+                    'instagram_id' => trim((string) ($instagram['id'] ?? $conexion->identificador)),
                     'instagram_username' => $instagram['username'] ?? $conexion->nombre_conexion,
                 ],
                 'error' => $conexionRefresh['data'] ?? $conexionRefresh['raw'] ?? null,
@@ -239,15 +207,16 @@ class SocialConnectionController extends BaseController
         $instagram = $meta['instagram'] ?? [];
         $instagramId = trim((string) ($instagram['id'] ?? $conexion->identificador));
         $pageId = trim((string) data_get($meta, 'page.id', ''));
-        // Instagram Messaging se consulta sobre el ID de la Página vinculada.
-        // El token guardado en access_token es el PAGE ACCESS TOKEN obtenido de
-        // /me/accounts; user_access_token se reserva para renovar la conexión.
-        if ($pageId === '') {
+
+        // Con Facebook Login el access_token es el PAGE ACCESS TOKEN (de /me/accounts) y las
+        // conversaciones se consultan sobre la Pagina vinculada. Con Instagram Login (sin Pagina)
+        // se usa la API de mensajeria de Instagram directamente sobre graph.instagram.com.
+        $useInstagramLogin = $pageId === '' && $conexion->oauth_provider === 'instagram';
+
+        if ($pageId === '' && !$useInstagramLogin) {
             return [
                 'status' => -1,
-                'descripcion' => $conexion->oauth_provider === 'instagram'
-                    ? 'La bandeja actual de GK usa Messenger Platform con PAGE_ID; para esta cuenta Instagram Login se debe integrar el endpoint de conversaciones de Instagram.'
-                    : 'La conexion de Instagram no tiene configurado el PAGE_ID de Facebook.',
+                'descripcion' => 'La conexion de Instagram no tiene configurado el PAGE_ID de Facebook.',
                 'data' => [],
                 'meta' => [
                     'connected' => true,
@@ -257,97 +226,137 @@ class SocialConnectionController extends BaseController
             ];
         }
 
-        $response = Http::get(
-            "https://graph.facebook.com/v25.0/{$pageId}/conversations",
-            [
-                'platform' => 'instagram',
-                'fields' => 'id,updated_time,participants{id,name,username},messages{id,message,created_time,from,to}',
-                'access_token' => $conexion->access_token,
-            ]
-        );
+        $apiBase = $useInstagramLogin ? $this->meta()->instagramGraphBase() : $this->meta()->facebookGraphBase();
+        $target = $useInstagramLogin ? 'me' : $pageId;
+
+        $response = $this->http()->get("{$apiBase}/{$target}/conversations", [
+            'platform' => 'instagram',
+            'fields' => self::CONVERSATION_FIELDS,
+            'access_token' => $conexion->access_token,
+        ]);
 
         $body = $response->json();
 
+        $metaInfo = [
+            'connected' => true,
+            'connection_id' => $conexion->id,
+            'page_id' => $pageId,
+            'instagram_id' => $instagramId,
+            'instagram_username' => $instagram['username'] ?? $conexion->nombre_conexion,
+            'scope_expected' => $useInstagramLogin
+                ? 'instagram_business_basic,instagram_business_manage_messages'
+                : self::SCOPE_EXPECTED,
+        ];
+
         if (!$response->successful()) {
             $errorCode = (int) data_get($body, 'error.code', 0);
-            $diagnostics = $this->probeInstagramMessagingCapability((string) $instagramId, (string) $conexion->access_token, $pageId);
-            $tokenDebug = $this->debugMetaToken((string) $conexion->access_token);
+            $data = [
+                'http_status' => $response->status(),
+                'error_code' => $errorCode,
+                'raw' => $body,
+            ];
+
+            if (!$useInstagramLogin) {
+                $data['diagnostics'] = $this->probeInstagramMessagingCapability($instagramId, (string) $conexion->access_token, $pageId);
+                $data['token_debug'] = $this->meta()->debugMetaToken((string) $conexion->access_token);
+            }
 
             return [
                 'status' => -1,
                 'descripcion' => $errorCode === 3
                     ? 'Meta rechazo la consulta de conversaciones de Instagram: la app no tiene capability para Instagram Messaging API (requiere App Review/Advanced Access).'
                     : 'Meta rechazo la consulta de conversaciones de Instagram.',
-                'data' => [
-                    'http_status' => $response->status(),
-                    'error_code' => $errorCode,
-                    'raw' => $body,
-                    'diagnostics' => $diagnostics,
-                    'token_debug' => $tokenDebug,
-                ],
-                'meta' => [
-                    'connected' => true,
-                    'connection_id' => $conexion->id,
-                    'page_id' => $pageId,
-                    'instagram_id' => $instagramId,
-                    'instagram_username' => $instagram['username'] ?? $conexion->nombre_conexion,
-                    'scope_expected' => 'pages_show_list,pages_read_engagement,pages_manage_metadata,pages_manage_posts,instagram_manage_messages',
-                ],
+                'data' => $data,
+                'meta' => $metaInfo,
             ];
         }
 
-        $conversations = $this->enrichParticipantsWithProfilePic($body['data'] ?? [], (string) $conexion->access_token);
+        $conversations = $this->enrichParticipantsWithProfilePic($body['data'] ?? [], (string) $conexion->access_token, $apiBase);
 
         return [
             'status' => 0,
             'descripcion' => 'Conversaciones de Instagram obtenidas correctamente.',
             'data' => $conversations,
             'paging' => $body['paging'] ?? null,
-            'meta' => [
-                'connected' => true,
-                'connection_id' => $conexion->id,
-                'page_id' => $pageId,
-                'instagram_id' => $instagramId,
-                'instagram_username' => $instagram['username'] ?? $conexion->nombre_conexion,
-                'scope_expected' => 'pages_show_list,pages_read_engagement,pages_manage_metadata,pages_manage_posts,instagram_manage_messages',
-            ],
+            'meta' => $metaInfo,
         ];
     }
 
-    
-    private function enrichParticipantsWithProfilePic(array $conversations, string $accessToken): array
+    /**
+     * Agrega profile_pic a cada participante. Usa cache (6h; 10 min si no se pudo resolver)
+     * y consultas en paralelo para evitar N+1 HTTP secuencial.
+     */
+    private function enrichParticipantsWithProfilePic(array $conversations, string $accessToken, ?string $apiBase = null): array
     {
-        $cache = [];
+        $apiBase = $apiBase ?: $this->meta()->facebookGraphBase();
+        $pics = [];
+        $missing = [];
+
+        foreach ($conversations as $conversation) {
+            foreach ($conversation['participants']['data'] ?? [] as $participant) {
+                $id = (string) ($participant['id'] ?? '');
+                if ($id === '' || array_key_exists($id, $pics) || in_array($id, $missing, true)) {
+                    continue;
+                }
+
+                $cached = Cache::get($this->profilePicCacheKey($apiBase, $id));
+                if ($cached === null) {
+                    $missing[] = $id;
+                } else {
+                    $pics[$id] = $cached === '' ? null : $cached;
+                }
+            }
+        }
+
+        foreach (array_chunk($missing, 25) as $chunk) {
+            try {
+                $responses = Http::pool(function (Pool $pool) use ($chunk, $apiBase, $accessToken) {
+                    foreach ($chunk as $id) {
+                        $pool->as((string) $id)->timeout(5)->get("{$apiBase}/{$id}", [
+                            'fields' => 'profile_pic',
+                            'access_token' => $accessToken,
+                        ]);
+                    }
+                });
+            } catch (\Throwable $th) {
+                $responses = [];
+            }
+
+            foreach ($chunk as $id) {
+                $profileResponse = $responses[$id] ?? $responses[(string) $id] ?? null;
+                $pic = ($profileResponse instanceof Response && $profileResponse->successful())
+                    ? $profileResponse->json('profile_pic')
+                    : null;
+
+                $pics[$id] = $pic;
+                Cache::put(
+                    $this->profilePicCacheKey($apiBase, $id),
+                    $pic ?? '',
+                    $pic ? now()->addHours(6) : now()->addMinutes(10)
+                );
+            }
+        }
 
         foreach ($conversations as &$conversation) {
             $participants = $conversation['participants']['data'] ?? [];
 
             foreach ($participants as &$participant) {
-                $igsid = (string) ($participant['id'] ?? '');
-                if ($igsid === '') {
-                    continue;
-                }
-
-                if (!array_key_exists($igsid, $cache)) {
-                    $profileResponse = Http::get("https://graph.facebook.com/v25.0/{$igsid}", [
-                        'fields' => 'profile_pic',
-                        'access_token' => $accessToken,
-                    ]);
-
-                    $cache[$igsid] = $profileResponse->successful()
-                        ? $profileResponse->json('profile_pic')
-                        : null;
-                }
-
-                $participant['profile_pic'] = $cache[$igsid];
+                $participant['profile_pic'] = $pics[(string) ($participant['id'] ?? '')] ?? null;
             }
             unset($participant);
 
-            $conversation['participants']['data'] = $participants;
+            if (isset($conversation['participants'])) {
+                $conversation['participants']['data'] = $participants;
+            }
         }
         unset($conversation);
 
         return $conversations;
+    }
+
+    private function profilePicCacheKey(string $apiBase, string $id): string
+    {
+        return 'gk_redes:profile_pic:' . sha1($apiBase . '|' . $id);
     }
 
     public function facebookMessages(Request $request): array
@@ -391,11 +400,10 @@ class SocialConnectionController extends BaseController
             ];
         }
 
-        $response = Http::get("https://graph.facebook.com/v25.0/{$pageId}/conversations", [
-            // FIX: profile_picture/picture{url} tampoco son subcampos válidos
-            // de participants acá; se resuelven aparte igual que en Instagram
-            // (mismo User Profile API, el PSID responde al mismo patrón).
-            'fields' => 'id,updated_time,participants{id,name,username},messages{id,message,created_time,from,to}',
+        $response = $this->http()->get("{$this->meta()->facebookGraphBase()}/{$pageId}/conversations", [
+            // profile_picture/picture{url} no son subcampos validos de participants;
+            // la foto se resuelve aparte (User Profile API, mismo patron que Instagram).
+            'fields' => self::CONVERSATION_FIELDS,
             'access_token' => $conexion->access_token,
         ]);
         $body = $response->json();
@@ -468,22 +476,40 @@ class SocialConnectionController extends BaseController
         $pageId = $red === 'facebook'
             ? trim((string) $conexion->identificador)
             : trim((string) data_get($meta, 'page.id', ''));
-        $sendTargetId = $pageId;
 
-        if ($sendTargetId === '' || strtolower($sendTargetId) === 'me' || empty($conexion->access_token)) {
+        if (empty($conexion->access_token)) {
             return [
                 'status' => -1,
-                'descripcion' => 'La conexion social necesita PAGE_ID y PAGE ACCESS TOKEN para enviar mensajes.',
+                'descripcion' => 'La conexion social necesita un access token para enviar mensajes.',
             ];
         }
 
-        $endpoint = "https://graph.facebook.com/v25.0/{$sendTargetId}/messages";
+        $text = trim($campos['text']);
 
-        $response = Http::asForm()->post($endpoint, [
-            'recipient' => json_encode(['id' => $campos['recipient_id']], JSON_THROW_ON_ERROR),
-            'message' => json_encode(['text' => trim($campos['text'])], JSON_THROW_ON_ERROR),
-            'access_token' => $conexion->access_token,
-        ]);
+        if ($red === 'instagram' && $pageId === '' && $conexion->oauth_provider === 'instagram') {
+            // Instagram API with Instagram Login: mensajeria directa sin Pagina de Facebook.
+            $igTargetId = trim((string) (data_get($meta, 'instagram.id') ?: $conexion->identificador ?: 'me'));
+
+            $response = $this->http()
+                ->withToken((string) $conexion->access_token)
+                ->post("{$this->meta()->instagramGraphBase()}/{$igTargetId}/messages", [
+                    'recipient' => ['id' => $campos['recipient_id']],
+                    'message' => ['text' => $text],
+                ]);
+        } else {
+            if ($pageId === '' || strtolower($pageId) === 'me') {
+                return [
+                    'status' => -1,
+                    'descripcion' => 'La conexion social necesita PAGE_ID y PAGE ACCESS TOKEN para enviar mensajes.',
+                ];
+            }
+
+            $response = $this->http()->asForm()->post("{$this->meta()->facebookGraphBase()}/{$pageId}/messages", [
+                'recipient' => json_encode(['id' => $campos['recipient_id']], JSON_THROW_ON_ERROR),
+                'message' => json_encode(['text' => $text], JSON_THROW_ON_ERROR),
+                'access_token' => $conexion->access_token,
+            ]);
+        }
 
         $body = $response->json();
         if (!$response->successful() || !empty(data_get($body, 'error'))) {
@@ -508,7 +534,9 @@ class SocialConnectionController extends BaseController
     private function probeInstagramMessagingCapability(string $instagramId, string $accessToken, string $pageId = ''): array
     {
         try {
-            $identityResponse = Http::get("https://graph.facebook.com/v25.0/{$instagramId}", [
+            $base = $this->meta()->facebookGraphBase();
+
+            $identityResponse = $this->http()->get("{$base}/{$instagramId}", [
                 'fields' => 'id,username',
                 'access_token' => $accessToken,
             ]);
@@ -516,7 +544,7 @@ class SocialConnectionController extends BaseController
 
             $pageProbe = null;
             if ($pageId !== '') {
-                $pageResponse = Http::get("https://graph.facebook.com/v25.0/{$pageId}", [
+                $pageResponse = $this->http()->get("{$base}/{$pageId}", [
                     'fields' => 'id,name,connected_instagram_account{id,username},instagram_business_account{id,username}',
                     'access_token' => $accessToken,
                 ]);
@@ -544,7 +572,6 @@ class SocialConnectionController extends BaseController
         }
     }
 
-   
     public function diagnosticoToken(Request $request): array
     {
         $conexionId = $request->query('conexion_id');
@@ -564,8 +591,7 @@ class SocialConnectionController extends BaseController
         }
 
         if ($conexion->red === 'instagram' && $conexion->oauth_provider === 'instagram') {
-            $version = (string) config('services.instagram.graph_version', 'v25.0');
-            $profileResponse = Http::get("https://graph.instagram.com/{$version}/me", [
+            $profileResponse = $this->http()->get("{$this->meta()->instagramGraphBase()}/me", [
                 'fields' => 'user_id,username',
                 'access_token' => $conexion->access_token,
             ]);
@@ -593,13 +619,13 @@ class SocialConnectionController extends BaseController
                     'scopes' => data_get($conexion->metadatos, 'permissions', []),
                     'type' => 'instagram_user',
                     'application' => null,
-                    'app_id' => config('services.instagram.client_id'),
+                    'app_id' => $this->meta()->instagramCredentials()['client_id'],
                     'raw' => $profile,
                 ],
             ];
         }
 
-        $debug = $this->debugMetaToken((string) $conexion->access_token);
+        $debug = $this->meta()->debugMetaToken((string) $conexion->access_token);
         if (($debug['ok'] ?? false) !== true) {
             return [
                 'status' => -1,
@@ -629,78 +655,65 @@ class SocialConnectionController extends BaseController
         ];
     }
 
-    private function debugMetaToken(string $accessToken): array
+    private function publishRules(Request $request, bool $withRed): array
     {
-        $appId = (string) config('services.facebook.client_id');
-        $appSecret = (string) config('services.facebook.client_secret');
-
-        if ($appId === '' || $appSecret === '') {
-            return [
-                'ok' => false,
-                'descripcion' => 'Faltan credenciales de Facebook en services.php para armar el app access token.',
-            ];
-        }
-
-        $response = Http::get('https://graph.facebook.com/v25.0/debug_token', [
-            'input_token' => $accessToken,
-            'access_token' => $appId . '|' . $appSecret,
-        ]);
-
-        $body = $response->json();
-        if (!$response->successful()) {
-            return [
-                'ok' => false,
-                'descripcion' => 'Meta rechazo la consulta de debug_token.',
-                'http_status' => $response->status(),
-                'raw' => $body,
-            ];
-        }
-
-        $tokenData = $body['data'] ?? [];
-
-        return [
-            'ok' => true,
-            'is_valid' => $tokenData['is_valid'] ?? null,
-            'expires_at' => $tokenData['expires_at'] ?? null,
-            'scopes' => $tokenData['scopes'] ?? [],
-            'granular_scopes' => $tokenData['granular_scopes'] ?? [],
-            'type' => $tokenData['type'] ?? null,
-            'application' => $tokenData['application'] ?? null,
-            'app_id' => $tokenData['app_id'] ?? null,
-            'raw' => $tokenData,
+        $rules = [
+            'conexion_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('social_connections', 'id')
+                    ->where('user_id', $this->currentUserId($request))
+                    ->whereNull('deleted_at'),
+            ],
+            'mensaje' => ['required', 'string', 'max:1500'],
+            'enlace' => ['nullable', 'url', 'max:255'],
+            'imagen_url' => ['nullable', 'url', 'max:1024'],
+            'imagenes_urls' => ['nullable', 'array', 'max:10'],
+            'imagenes_urls.*' => ['url', 'max:1024'],
         ];
+
+        if ($withRed) {
+            $rules = ['red' => ['required', Rule::in(['facebook', 'instagram'])]] + $rules;
+        }
+
+        return $rules;
     }
 
     public function publicarPrueba(Request $request)
     {
-        $campos = Validator::make($request->all(), [
-            'red' => ['required', Rule::in(['facebook', 'instagram'])],
-            'conexion_id' => ['nullable', 'integer', 'exists:social_connections,id'],
-            'mensaje' => ['required', 'string', 'max:1500'],
-            'enlace' => ['nullable', 'url', 'max:255'],
-            'imagen_url' => ['nullable', 'url', 'max:1024'],
-            'imagenes_urls' => ['nullable', 'array', 'max:10'],
-            'imagenes_urls.*' => ['url', 'max:1024'],
-        ])->validate();
+        $campos = Validator::make($request->all(), $this->publishRules($request, true))->validate();
 
         if ($campos['red'] === 'facebook') {
-            return $this->publicarPruebaFacebook($request);
+            return $this->publishToFacebook($request, $campos);
         }
 
-        return $this->publicarPruebaInstagram($campos);
+        return $this->publicarPruebaInstagram($request, $campos);
     }
 
     public function publicarPruebaFacebook(Request $request)
     {
-        $campos = Validator::make($request->all(), [
-            'conexion_id' => ['nullable', 'integer', 'exists:social_connections,id'],
-            'mensaje' => ['required', 'string', 'max:1500'],
-            'enlace' => ['nullable', 'url', 'max:255'],
-            'imagen_url' => ['nullable', 'url', 'max:1024'],
-            'imagenes_urls' => ['nullable', 'array', 'max:10'],
-            'imagenes_urls.*' => ['url', 'max:1024'],
-        ])->validate();
+        $campos = Validator::make($request->all(), $this->publishRules($request, false))->validate();
 
+        return $this->publishToFacebook($request, $campos);
+    }
+
+    private function normalizeImageUrls(array $campos): array
+    {
+        $imagenesUrls = collect($campos['imagenes_urls'] ?? [])
+            ->map(fn ($url) => trim((string) $url))
+            ->filter()
+            ->values()
+            ->all();
+
+        if (!$imagenesUrls && !empty($campos['imagen_url'])) {
+            $imagenesUrls = [trim((string) $campos['imagen_url'])];
+        }
+
+        return $imagenesUrls;
+    }
+
+    private function publishToFacebook(Request $request, array $campos)
+    {
         $conexion = $this->queryByUser($request)
             ->where('red', 'facebook')
             ->where('estado', 1)
@@ -745,8 +758,10 @@ class SocialConnectionController extends BaseController
             ];
         }
 
+        $base = $this->meta()->facebookGraphBase();
+
         // El token guardado es un Page Access Token; no debe usarse contra /me/accounts.
-        $debugResponse = Http::get(sprintf('https://graph.facebook.com/v25.0/%s', $target), [
+        $debugResponse = $this->http()->get(sprintf('%s/%s', $base, $target), [
             'fields' => 'id,name',
             'access_token' => $conexion->access_token,
         ]);
@@ -766,22 +781,23 @@ class SocialConnectionController extends BaseController
             ];
         }
 
-        $imagenesUrls = collect($campos['imagenes_urls'] ?? [])
-            ->map(fn ($url) => trim((string) $url))
-            ->filter()
-            ->values()
-            ->all();
+        $imagenesUrls = $this->normalizeImageUrls($campos);
+        $endpoint = sprintf('%s/%s/feed', $base, $target);
 
-        if (!$imagenesUrls && !empty($campos['imagen_url'])) {
-            $imagenesUrls = [trim((string) $campos['imagen_url'])];
+        $payload = [
+            'message' => $campos['mensaje'],
+            'access_token' => $conexion->access_token,
+        ];
+
+        if (!empty($campos['enlace'])) {
+            $payload['link'] = $campos['enlace'];
         }
 
         if ($imagenesUrls) {
-            $photoEndpoint = sprintf('https://graph.facebook.com/v25.0/%s/photos', $target);
-            $attachedMedia = [];
+            $photoEndpoint = sprintf('%s/%s/photos', $base, $target);
 
-            foreach ($imagenesUrls as $imagenUrl) {
-                $photoResponse = Http::asForm()->post($photoEndpoint, [
+            foreach ($imagenesUrls as $index => $imagenUrl) {
+                $photoResponse = $this->http()->asForm()->post($photoEndpoint, [
                     'url' => $imagenUrl,
                     'published' => 'false',
                     'access_token' => $conexion->access_token,
@@ -802,71 +818,19 @@ class SocialConnectionController extends BaseController
                     ];
                 }
 
-                $attachedMedia[] = ['media_fbid' => $photoBody['id']];
+                $payload["attached_media[{$index}]"] = json_encode(['media_fbid' => $photoBody['id']]);
             }
-
-            $endpoint = sprintf('https://graph.facebook.com/v25.0/%s/feed', $target);
-            $payload = [
-                'message' => $campos['mensaje'],
-                'access_token' => $conexion->access_token,
-            ];
-
-            foreach ($attachedMedia as $index => $media) {
-                $payload["attached_media[{$index}]"] = json_encode($media);
-            }
-
-            if (!empty($campos['enlace'])) {
-                $payload['link'] = $campos['enlace'];
-            }
-
-            $response = Http::asForm()->post($endpoint, $payload);
-            $body = $response->json();
-
-            if (!$response->successful()) {
-                return [
-                    'status' => -1,
-                    'descripcion' => 'Facebook rechazo la publicacion de prueba con imagenes.',
-                    'data' => [
-                        'conexion_id' => $conexion->id,
-                        'target' => $target,
-                        'http_status' => $response->status(),
-                        'error' => $body['error']['message'] ?? 'Error desconocido',
-                        'raw' => $body,
-                    ],
-                ];
-            }
-
-            return [
-                'status' => 0,
-                'descripcion' => 'Publicacion de prueba enviada a Facebook con imagenes.',
-                'data' => [
-                    'conexion_id' => $conexion->id,
-                    'target' => $target,
-                    'facebook_post_id' => $body['id'] ?? null,
-                    'raw' => $body,
-                ],
-            ];
         }
 
-        $endpoint = sprintf('https://graph.facebook.com/v25.0/%s/feed', $target);
-
-        $payload = [
-            'message' => $campos['mensaje'],
-            'access_token' => $conexion->access_token,
-        ];
-
-        if (!empty($campos['enlace'])) {
-            $payload['link'] = $campos['enlace'];
-        }
-
-        $response = Http::asForm()->post($endpoint, $payload);
-
+        $response = $this->http()->asForm()->post($endpoint, $payload);
         $body = $response->json();
 
         if (!$response->successful()) {
             return [
                 'status' => -1,
-                'descripcion' => 'Facebook rechazo la publicacion de prueba.',
+                'descripcion' => $imagenesUrls
+                    ? 'Facebook rechazo la publicacion de prueba con imagenes.'
+                    : 'Facebook rechazo la publicacion de prueba.',
                 'data' => [
                     'conexion_id' => $conexion->id,
                     'target' => $target,
@@ -879,7 +843,9 @@ class SocialConnectionController extends BaseController
 
         return [
             'status' => 0,
-            'descripcion' => 'Publicacion de prueba enviada a Facebook.',
+            'descripcion' => $imagenesUrls
+                ? 'Publicacion de prueba enviada a Facebook con imagenes.'
+                : 'Publicacion de prueba enviada a Facebook.',
             'data' => [
                 'conexion_id' => $conexion->id,
                 'target' => $target,
@@ -889,27 +855,20 @@ class SocialConnectionController extends BaseController
         ];
     }
 
-    private function publicarPruebaInstagram(array $campos): array
+    private function publicarPruebaInstagram(Request $request, array $campos): array
     {
-        $conexion = $this->queryByUser(request())
-            ->where('red', 'instagram')
-            ->where('estado', 1)
-            ->when(!empty($campos['conexion_id']), function ($query) use ($campos) {
-                $query->where('id', (int) $campos['conexion_id']);
-            })
-            ->orderByDesc('id')
-            ->first();
-
-        if (!$conexion) {
-            $conexion = $this->queryByUser(request())
-                ->where('red', 'facebook')
+        $buscarConexion = function (string $red) use ($request, $campos) {
+            return $this->queryByUser($request)
+                ->where('red', $red)
                 ->where('estado', 1)
                 ->when(!empty($campos['conexion_id']), function ($query) use ($campos) {
                     $query->where('id', (int) $campos['conexion_id']);
                 })
                 ->orderByDesc('id')
                 ->first();
-        }
+        };
+
+        $conexion = $buscarConexion('instagram') ?: $buscarConexion('facebook');
 
         if (!$conexion) {
             return [
@@ -952,20 +911,11 @@ class SocialConnectionController extends BaseController
         }
 
         $igUserId = $instagramBusiness['ig_user_id'];
-        $instagramGraphVersion = (string) config('services.instagram.graph_version', 'v25.0');
         $instagramApiBase = $conexion->oauth_provider === 'instagram'
-            ? "https://graph.instagram.com/{$instagramGraphVersion}"
-            : 'https://graph.facebook.com/v25.0';
+            ? $this->meta()->instagramGraphBase()
+            : $this->meta()->facebookGraphBase();
 
-        $imagenesUrls = collect($campos['imagenes_urls'] ?? [])
-            ->map(fn ($url) => trim((string) $url))
-            ->filter()
-            ->values()
-            ->all();
-
-        if (!$imagenesUrls && !empty($campos['imagen_url'])) {
-            $imagenesUrls = [trim((string) $campos['imagen_url'])];
-        }
+        $imagenesUrls = $this->normalizeImageUrls($campos);
 
         if (!$imagenesUrls) {
             return [
@@ -1006,7 +956,7 @@ class SocialConnectionController extends BaseController
             $children = [];
 
             foreach ($imagenesUrls as $imagenUrl) {
-                $childResponse = Http::asForm()->post(sprintf('%s/%s/media', $instagramApiBase, $igUserId), [
+                $childResponse = $this->http()->asForm()->post(sprintf('%s/%s/media', $instagramApiBase, $igUserId), [
                     'image_url' => $imagenUrl,
                     'is_carousel_item' => 'true',
                     'access_token' => $conexion->access_token,
@@ -1049,7 +999,7 @@ class SocialConnectionController extends BaseController
             $mediaPayload['children'] = implode(',', $children);
         }
 
-        $createMediaResponse = Http::asForm()->post(sprintf('%s/%s/media', $instagramApiBase, $igUserId), $mediaPayload);
+        $createMediaResponse = $this->http()->asForm()->post(sprintf('%s/%s/media', $instagramApiBase, $igUserId), $mediaPayload);
 
         $createMediaBody = $createMediaResponse->json();
         if (!$createMediaResponse->successful() || empty($createMediaBody['id'])) {
@@ -1082,7 +1032,7 @@ class SocialConnectionController extends BaseController
             ];
         }
 
-        $publishResponse = Http::asForm()->post(sprintf('%s/%s/media_publish', $instagramApiBase, $igUserId), [
+        $publishResponse = $this->http()->asForm()->post(sprintf('%s/%s/media_publish', $instagramApiBase, $igUserId), [
             'creation_id' => $creationId,
             'access_token' => $conexion->access_token,
         ]);
@@ -1147,7 +1097,7 @@ class SocialConnectionController extends BaseController
             }
 
             $statusCode = strtoupper((string) ($body['status_code'] ?? ''));
-            if ($statusCode === 'FINISHED' || $statusCode === '') {
+            if (in_array($statusCode, ['FINISHED', 'PUBLISHED', ''], true)) {
                 return ['ok' => true, 'raw' => $body];
             }
 
@@ -1202,8 +1152,8 @@ class SocialConnectionController extends BaseController
                 $fullPath = public_path('images/adjuntos/' . $relativePath);
                 $directory = dirname($fullPath);
 
-                if (!is_dir($directory)) {
-                    mkdir($directory, 0755, true);
+                if (!is_dir($directory) && !@mkdir($directory, 0755, true) && !is_dir($directory)) {
+                    throw new \RuntimeException("No se pudo crear el directorio {$directory}");
                 }
 
                 if (!file_exists($fullPath)) {
@@ -1257,7 +1207,7 @@ class SocialConnectionController extends BaseController
             ];
         }
 
-        $response = Http::get(sprintf('https://graph.facebook.com/v25.0/%s', $pageId), [
+        $response = $this->http()->get(sprintf('%s/%s', $this->meta()->facebookGraphBase(), $pageId), [
             'fields' => 'instagram_business_account,connected_instagram_account',
             'access_token' => $conexion->access_token,
         ]);
@@ -1287,6 +1237,10 @@ class SocialConnectionController extends BaseController
         ];
     }
 
+    /**
+     * Renueva el token cuando esta por vencer. Las conexiones cargadas a mano
+     * (token sin fecha de expiracion ni token de usuario) se usan tal cual.
+     */
     private function ensureFreshMetaConnection(SocialConnection $conexion): array
     {
         if (!in_array($conexion->red, ['facebook', 'instagram'], true)) {
@@ -1296,18 +1250,10 @@ class SocialConnectionController extends BaseController
             ];
         }
 
+        $expiring = !empty($conexion->token_expires_at)
+            && $conexion->token_expires_at->lessThanOrEqualTo(now()->addDays(10));
+
         if ($conexion->red === 'instagram' && $conexion->oauth_provider === 'instagram') {
-            $shouldRefreshInstagram = empty($conexion->access_token)
-                || empty($conexion->token_expires_at)
-                || $conexion->token_expires_at->lessThanOrEqualTo(now()->addDays(10));
-
-            if (!$shouldRefreshInstagram) {
-                return [
-                    'ok' => true,
-                    'conexion' => $conexion,
-                ];
-            }
-
             if (empty($conexion->access_token)) {
                 return [
                     'ok' => false,
@@ -1315,7 +1261,14 @@ class SocialConnectionController extends BaseController
                 ];
             }
 
-            $refresh = $this->refreshInstagramLongLivedToken((string) $conexion->access_token);
+            if (!$expiring) {
+                return [
+                    'ok' => true,
+                    'conexion' => $conexion,
+                ];
+            }
+
+            $refresh = $this->meta()->refreshInstagramLongLivedToken((string) $conexion->access_token);
             if (($refresh['ok'] ?? false) !== true) {
                 return [
                     'ok' => false,
@@ -1337,9 +1290,13 @@ class SocialConnectionController extends BaseController
             ];
         }
 
-        $shouldRefresh = empty($conexion->access_token)
-            || empty($conexion->token_expires_at)
-            || $conexion->token_expires_at->lessThanOrEqualTo(now()->addDays(10));
+        // Sin fecha de expiracion pero con token de usuario: se renueva como maximo una vez al dia
+        // para no repetir el intercambio en cada request si Meta no devuelve expires_in.
+        $needsExpiryBackfill = empty($conexion->token_expires_at)
+            && !empty($conexion->user_access_token)
+            && (empty($conexion->ultimo_sync_at) || $conexion->ultimo_sync_at->lessThanOrEqualTo(now()->subDay()));
+
+        $shouldRefresh = empty($conexion->access_token) || $expiring || $needsExpiryBackfill;
 
         if (!$shouldRefresh) {
             return [
@@ -1355,7 +1312,7 @@ class SocialConnectionController extends BaseController
             ];
         }
 
-        $exchange = $this->exchangeForLongLivedToken((string) $conexion->user_access_token);
+        $exchange = $this->meta()->exchangeForLongLivedToken((string) $conexion->user_access_token);
         if (($exchange['ok'] ?? false) !== true) {
             return [
                 'ok' => false,
@@ -1364,7 +1321,7 @@ class SocialConnectionController extends BaseController
             ];
         }
 
-        $accounts = collect($this->fetchAllFacebookPages($exchange['access_token']));
+        $accounts = collect($this->meta()->fetchAllFacebookPages($exchange['access_token']));
 
         if ($accounts->isEmpty()) {
             return [
@@ -1395,7 +1352,6 @@ class SocialConnectionController extends BaseController
             'name' => data_get($page, 'name'),
         ];
         $meta['oauth_refresh_at'] = now()->toIso8601String();
-        $meta['oauth_user_id'] = data_get($meta, 'oauth_user_id');
 
         if ($conexion->red === 'instagram') {
             $instagramAccount = data_get($page, 'connected_instagram_account');
@@ -1416,39 +1372,6 @@ class SocialConnectionController extends BaseController
             'ok' => true,
             'conexion' => $conexion->fresh(),
         ];
-    }
-
-    
-    private function fetchAllFacebookPages(string $accessToken): array
-    {
-        $pages = [];
-        $url = 'https://graph.facebook.com/v25.0/me/accounts';
-        $query = [
-            'fields' => 'id,name,access_token,link,connected_instagram_account{id,username}',
-            'access_token' => $accessToken,
-            'limit' => 100,
-        ];
-
-        do {
-            $response = Http::get($url, $query);
-            $body = $response->json();
-
-            if (!$response->successful()) {
-                break;
-            }
-
-            $pages = array_merge($pages, $body['data'] ?? []);
-
-            $next = $body['paging']['next'] ?? null;
-            if ($next) {
-                $url = $next;
-                $query = [];
-            } else {
-                $next = null;
-            }
-        } while ($next);
-
-        return $pages;
     }
 
     private function resolveMetaPageFromAccounts(SocialConnection $conexion, \Illuminate\Support\Collection $accounts)
@@ -1484,65 +1407,6 @@ class SocialConnectionController extends BaseController
         });
     }
 
-    private function exchangeForLongLivedToken(string $shortLivedToken): array
-    {
-        $clientId = (string) config('services.facebook.client_id');
-        $clientSecret = (string) config('services.facebook.client_secret');
-
-        if ($clientId === '' || $clientSecret === '') {
-            return [
-                'ok' => false,
-                'descripcion' => 'Faltan credenciales de Facebook en services.php.',
-            ];
-        }
-
-        $response = Http::get('https://graph.facebook.com/v25.0/oauth/access_token', [
-            'grant_type' => 'fb_exchange_token',
-            'client_id' => $clientId,
-            'client_secret' => $clientSecret,
-            'fb_exchange_token' => $shortLivedToken,
-        ]);
-
-        $body = $response->json();
-
-        if (!$response->successful() || empty($body['access_token'])) {
-            return [
-                'ok' => false,
-                'descripcion' => $body['error']['message'] ?? 'No se pudo obtener un token de larga duración.',
-                'raw' => $body,
-            ];
-        }
-
-        return [
-            'ok' => true,
-            'access_token' => (string) $body['access_token'],
-            'expires_in' => $body['expires_in'] ?? null,
-        ];
-    }
-
-    private function refreshInstagramLongLivedToken(string $accessToken): array
-    {
-        $response = Http::get('https://graph.instagram.com/refresh_access_token', [
-            'grant_type' => 'ig_refresh_token',
-            'access_token' => $accessToken,
-        ]);
-
-        $body = $response->json();
-        if (!$response->successful() || empty($body['access_token'])) {
-            return [
-                'ok' => false,
-                'descripcion' => $body['error']['message'] ?? 'No se pudo refrescar el token de Instagram.',
-                'raw' => $body,
-            ];
-        }
-
-        return [
-            'ok' => true,
-            'access_token' => (string) $body['access_token'],
-            'expires_in' => $body['expires_in'] ?? null,
-        ];
-    }
-
     public function desconectar(Request $request, string $id): array
     {
         $obj = $this->queryByUser($request)->findOrFail($id);
@@ -1550,6 +1414,7 @@ class SocialConnectionController extends BaseController
         $obj->update([
             'estado' => 0,
             'access_token' => null,
+            'user_access_token' => null,
             'refresh_token' => null,
             'token_expires_at' => null,
             'ultimo_sync_at' => now(),
@@ -1560,6 +1425,56 @@ class SocialConnectionController extends BaseController
             'descripcion' => 'Conexion desconectada correctamente.',
             'data' => $obj->fresh(),
         ];
+    }
+
+    private function connectionRules(array $payload, int $userId, ?int $ignoreId = null): array
+    {
+        $unique = Rule::unique('social_connections', 'nombre_conexion')
+            ->where(fn ($query) => $query->where('user_id', $userId)->where('red', $payload['red'] ?? ''));
+
+        if ($ignoreId) {
+            $unique->ignore($ignoreId);
+        }
+
+        return [
+            'red' => ['required', 'string', Rule::in(['facebook', 'instagram'])],
+            'nombre_conexion' => ['required', 'string', 'max:120', $unique],
+            'identificador' => [
+                'nullable',
+                'string',
+                'max:150',
+                Rule::requiredIf(($payload['red'] ?? null) === 'facebook'),
+            ],
+            'app_id' => ['nullable', 'string', 'max:200'],
+            'app_secret' => ['nullable', 'string'],
+            'access_token' => ['nullable', 'string'],
+            'refresh_token' => ['nullable', 'string'],
+            'webhook_url' => ['nullable', 'url', 'max:255'],
+            'url_perfil' => ['nullable', 'url', 'max:255'],
+            'tipo_accion_publicar' => ['required', Rule::in(['button', 'link', 'icon'])],
+            'texto_accion_publicar' => ['nullable', 'string', 'max:120'],
+            'enlace_accion_publicar' => ['nullable', 'url', 'max:255'],
+            'estado' => ['required', 'boolean'],
+            'metadatos' => ['nullable', 'array'],
+            'ultimo_sync_at' => ['nullable', 'date'],
+        ];
+    }
+
+    private function invalidFacebookPageId(array $campos): ?array
+    {
+        if (($campos['red'] ?? null) !== 'facebook') {
+            return null;
+        }
+
+        $pageId = trim((string) ($campos['identificador'] ?? ''));
+        if ($pageId === '' || strtolower($pageId) === 'me') {
+            return [
+                'status' => -1,
+                'descripcion' => 'Para Facebook, identificador debe ser el PAGE_ID y no puede ser "me".',
+            ];
+        }
+
+        return null;
     }
 
     private function normalizePayload(array $payload): array

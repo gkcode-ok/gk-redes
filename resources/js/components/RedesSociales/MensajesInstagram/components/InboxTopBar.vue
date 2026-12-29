@@ -1,8 +1,8 @@
 <template>
   <div class="inbox-topbar" :class="`inbox-topbar--${network}`">
-    <v-toolbar density="comfortable" color="#f7f9fc" class="topbar-main" elevation="1">
-      <v-avatar color="#e7f2ff" size="34" class="mr-3">
-        <v-icon :color="network === 'facebook' ? '#1877f2' : '#155b9a'">
+    <v-toolbar density="comfortable" color="#161c24" class="topbar-main" elevation="1">
+      <v-avatar color="rgba(255, 255, 255, 0.08)" size="34" class="mr-3">
+        <v-icon :color="network === 'facebook' ? '#4593ff' : '#e1306c'">
           {{ network === 'facebook' ? 'mdi-facebook' : 'mdi-instagram' }}
         </v-icon>
       </v-avatar>

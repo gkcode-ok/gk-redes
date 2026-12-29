@@ -47,6 +47,9 @@ class SocialConnection extends ModelGeneral
         'deleted_at' => 'datetime',
     ];
 
+    // El token de usuario de larga duración nunca debe salir en respuestas JSON.
+    protected $hidden = ['user_access_token'];
+
     protected $appends = ['configuracion'];
 
     public static function generalConfig(string $titulo = 'Redes Sociales', string $icon = 'mdi-share-variant'): array

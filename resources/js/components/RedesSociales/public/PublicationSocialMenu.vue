@@ -79,7 +79,6 @@ const connectedNetworks = computed(() => {
 
   const normalized = source
     .map((item) => item?.red || item?.nombre || item?.id || '')
-    .map((item) => (item === 'x' ? 'twitter' : item))
     .map((item) => String(item).trim().toLowerCase())
     .filter((item) => !!socialNetworkMap[item]);
 

@@ -7,7 +7,7 @@
       :search="globalSearch"
       :loading="loading"
       @update:search="globalSearch = $event"
-      @refresh="refreshConversations"
+      @refresh="manualRefresh"
       @mark-read="markActiveAsRead"
       @archive="archiveActive"
       @filter="activeFilter = $event"
@@ -53,6 +53,8 @@
           :conversation="activeConversation"
           :network="network"
           @update-notes="updateNotes"
+          @update-status="updateStatus"
+          @remove-tag="removeTag"
         />
       </v-navigation-drawer>
     </div>
@@ -98,7 +100,7 @@ const conversations = ref([]);
 const refreshInterval = 30000;
 let refreshTimer = null;
 
-const activeConversationId = ref(1);
+const activeConversationId = ref(null);
 
 const isConnected = computed(() => {
   return !!props.instagramConnection && Number(props.instagramConnection?.estado) === 1;
@@ -138,7 +140,6 @@ watch(
 
 onMounted(() => {
   document.addEventListener('visibilitychange', handleVisibilityChange);
-  if (props.isActive) startAutoRefresh();
 });
 
 onUnmounted(() => {
@@ -173,8 +174,8 @@ function setActiveConversation(id) {
   activeConversationId.value = id;
 }
 
-async function refreshConversations() {
-  if (!props.isActive || typeof document !== 'undefined' && document.visibilityState === 'hidden' || loading.value) return;
+async function refreshConversations({ notify = false } = {}) {
+  if (!props.isActive || (typeof document !== 'undefined' && document.visibilityState === 'hidden') || loading.value) return;
 
   if (!isConnected.value || !$gkaxios?.get) {
     conversations.value = [];
@@ -193,6 +194,10 @@ async function refreshConversations() {
       },
     });
 
+    if (Number(response?.status) === -1 && notify) {
+      $gkalert?.error?.(response?.descripcion || 'No se pudieron obtener las conversaciones.');
+    }
+
     const rows = Array.isArray(response?.data)
       ? response.data
       : Array.isArray(response?.data?.data)
@@ -201,18 +206,37 @@ async function refreshConversations() {
 
     const ownAccountId = network.value === 'facebook'
       ? props.instagramConnection?.identificador
-      : props.instagramConnection?.metadatos?.instagram?.id;
+      : props.instagramConnection?.metadatos?.instagram?.id || props.instagramConnection?.identificador;
     const selectedId = activeConversationId.value;
-    conversations.value = rows.map((row) => normalizeConversationRow(row, ownAccountId));
+    const previous = new Map(conversations.value.map((item) => [item.id, item]));
+
+    conversations.value = rows.map((row) => {
+      const next = normalizeConversationRow(row, ownAccountId);
+      const prev = previous.get(next.id);
+      if (prev) {
+        // Conserva el estado local (clasificación, etiquetas, notas) entre actualizaciones.
+        next.status = prev.status;
+        next.tags = prev.tags;
+        next.notes = prev.notes;
+      }
+      return next;
+    });
     activeConversationId.value = conversations.value.some((item) => item.id === selectedId)
       ? selectedId
       : conversations.value[0]?.id || null;
   } catch (error) {
     conversations.value = [];
     activeConversationId.value = null;
+    if (notify) {
+      $gkalert?.error?.(error?.response?.data?.descripcion || 'No se pudieron obtener las conversaciones.');
+    }
   } finally {
     loading.value = false;
   }
+}
+
+function manualRefresh() {
+  return refreshConversations({ notify: true });
 }
 
 function markActiveAsRead() {
@@ -233,7 +257,13 @@ function connectNetwork() {
 }
 
 async function sendMessage(payload) {
-  if (!activeConversation.value || !payload?.text || loading.value) return;
+  if (!activeConversation.value || loading.value) return;
+  if (!payload?.text) {
+    if (payload?.attachment) {
+      $gkalert?.warning?.('El envío de archivos adjuntos aún no está disponible.');
+    }
+    return;
+  }
 
   loading.value = true;
   try {
@@ -252,7 +282,6 @@ async function sendMessage(payload) {
     }
 
     const now = new Date();
-    const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
     activeConversation.value.messages.push({
       id: `m-${Date.now()}`,
@@ -266,7 +295,7 @@ async function sendMessage(payload) {
     });
 
     activeConversation.value.lastMessage = payload.text;
-    activeConversation.value.date = time;
+    activeConversation.value.date = formatMessageDateTime(now);
     $gkalert?.success?.('Mensaje enviado correctamente.');
   } catch (error) {
     $gkalert?.error?.(error?.response?.data?.descripcion || error?.message || 'No se pudo enviar el mensaje.');
@@ -300,6 +329,16 @@ function handleVisibilityChange() {
   } else {
     stopAutoRefresh();
   }
+}
+
+function updateStatus(value) {
+  if (!activeConversation.value) return;
+  activeConversation.value.status = value;
+}
+
+function removeTag(tag) {
+  if (!activeConversation.value) return;
+  activeConversation.value.tags = (activeConversation.value.tags || []).filter((item) => item !== tag);
 }
 
 function updateNotes(value) {
@@ -397,12 +436,6 @@ function normalizeMetaCollection(value) {
   if (Array.isArray(value)) return value;
   if (Array.isArray(value?.data)) return value.data;
   return [];
-}
-
-function normalizeMessageAuthor(author) {
-  if (!author) return '';
-  if (typeof author === 'string') return author;
-  return author.username || author.name || author.id || '';
 }
 </script>
 

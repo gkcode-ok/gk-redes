@@ -192,9 +192,15 @@ async function publicar() {
     );
 
     const ok = responses.every((res) => res?.status === 0);
+    const errores = responses
+      .filter((res) => res?.status !== 0)
+      .map((res) => res?.descripcion)
+      .filter(Boolean);
     const text = ok
       ? `Publicacion enviada a ${redes.join(", ")}.`
-      : "Se intento publicar, pero algunas redes devolvieron error.";
+      : `Se intento publicar, pero algunas redes devolvieron error.${
+          errores.length ? " " + errores.join(" | ") : ""
+        }`;
 
     mostrarFeedback(text, ok ? "success" : "warning");
     emit("success", { ok, redes, responses, message: text });

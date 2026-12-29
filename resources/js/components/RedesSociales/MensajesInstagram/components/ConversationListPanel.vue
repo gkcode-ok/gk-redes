@@ -22,7 +22,7 @@
     <v-list class="conversation-list" lines="three" density="comfortable">
       <!-- Iteramos sobre filteredConversations en lugar de conversations directamente -->
       <v-list-item
-        v-for="conversation in filteredConversations"
+        v-for="conversation in conversations"
         :key="conversation.id"
         :active="conversation.id === selectedId"
         rounded="xl"
@@ -77,7 +77,7 @@
       </v-list-item>
 
       <!-- Estado vacío cuando no hay conversaciones o no hay resultados en la búsqueda -->
-      <v-list-item v-if="!filteredConversations.length" class="empty-item" rounded="xl">
+      <v-list-item v-if="!conversations.length" class="empty-item" rounded="xl">
         <template #prepend>
           <v-icon
             :icon="network === 'instagram' ? 'mdi-instagram' : 'mdi-facebook'"
@@ -97,8 +97,6 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
-
 const props = defineProps({
   conversations: {
     type: Array,
@@ -120,18 +118,7 @@ const props = defineProps({
 
 defineEmits(['select', 'update:search']);
 
-// Propiedad computada que filtra la lista en base al texto de búsqueda
-const filteredConversations = computed(() => {
-  const query = props.search?.trim().toLowerCase() || '';
-  
-  if (!query) return props.conversations;
-  
-  return props.conversations.filter(c => {
-    const nameMatch = c.name?.toLowerCase().includes(query);
-    const usernameMatch = c.username?.toLowerCase().includes(query);
-    return nameMatch || usernameMatch;
-  });
-});
+// El filtrado por texto lo realiza el componente padre (MensajesInstagram/index.vue).
 </script>
 
 <style scoped>

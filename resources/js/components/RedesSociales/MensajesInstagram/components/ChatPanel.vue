@@ -87,6 +87,7 @@
         variant="outlined"
         hide-details
         placeholder="Escribe un mensaje"
+        :disabled="!conversation"
         class="composer-input"
         @keydown.enter.exact.prevent="submit"
       />
@@ -99,6 +100,7 @@
               icon
               variant="tonal"
               class="attach-btn"
+              :disabled="!conversation"
               @click="pickAttachment"
             >
               <v-icon>mdi-paperclip</v-icon>
@@ -106,7 +108,7 @@
           </template>
         </v-tooltip>
 
-        <v-btn class="send-btn" prepend-icon="mdi-send" @click="submit">
+        <v-btn class="send-btn" prepend-icon="mdi-send" :disabled="!conversation" @click="submit">
           ENVIAR
         </v-btn>
       </div>
@@ -181,6 +183,7 @@ function pickAttachment() {
 
 function onFileSelected(event) {
   const file = event?.target?.files?.[0];
+  if (event?.target) event.target.value = '';
   if (!file) return;
 
   const reader = new FileReader();
@@ -192,6 +195,7 @@ function onFileSelected(event) {
 }
 
 function submit() {
+  if (!props.conversation) return;
   const text = draft.value.trim();
   if (!text && !pendingAttachment.value) return;
 

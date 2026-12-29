@@ -2,16 +2,28 @@
 
 namespace GKCode\Redes\Controllers;
 
+use App\Http\Controllers\Controller;
 use GKCode\Redes\Models\SocialConnection;
+use GKCode\Redes\Services\MetaGraphService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Laravel\Socialite\Facades\Socialite;
-use App\Http\Controllers\Controller;
 
 class SocialOAuthController extends Controller
 {
     private const REDES_OAUTH = ['facebook', 'instagram'];
+
+    private function meta(): MetaGraphService
+    {
+        return app(MetaGraphService::class);
+    }
+
+    private function oauthErrorRedirect(string $red, string $msg)
+    {
+        return redirect($this->meta()->oauthRedirectHome() . '?oauth=error&red=' . $red . '&msg=' . $msg);
+    }
 
     public function redirect(Request $request, string $red)
     {
@@ -27,14 +39,17 @@ class SocialOAuthController extends Controller
             return $this->redirectToInstagram($request);
         }
 
+        // Permite elegir una pagina concreta (ej. desde un selector del frontend):
+        // se conserva en sesion porque el callback lo entrega Facebook sin este parametro.
+        if ($request->filled('page_id')) {
+            $request->session()->put('social_oauth.facebook.page_id', trim((string) $request->query('page_id')));
+        }
+
         /** @var \Laravel\Socialite\Two\AbstractProvider $socialite */
         $socialite = Socialite::driver('facebook');
         $socialite->scopes($this->scopesForRed($red));
         $socialite->redirectUrl(route('RedesSociales.oauth.callback', ['red' => $red]));
-
-        if ($red === 'facebook') {
-            $socialite->with(['auth_type' => 'rerequest']);
-        }
+        $socialite->with(['auth_type' => 'rerequest']);
 
         return $socialite->redirect();
     }
@@ -50,7 +65,7 @@ class SocialOAuthController extends Controller
         }
 
         if (!$request->has('code')) {
-            return redirect('/home?oauth=error&red=' . $red . '&msg=missing_code');
+            return $this->oauthErrorRedirect($red, 'missing_code');
         }
 
         $userId = optional($request->user())->id;
@@ -64,50 +79,40 @@ class SocialOAuthController extends Controller
         try {
             $oauthUser = $provider->user();
         } catch (\Throwable $th) {
-            return redirect('/home?oauth=error&red=' . $red . '&msg=token_exchange');
+            Log::warning('Facebook OAuth token exchange failed', ['error' => $th->getMessage()]);
+
+            return $this->oauthErrorRedirect($red, 'token_exchange');
         }
 
         // Registrar los permisos aprobados por Facebook ayuda a detectar consentimientos incompletos.
-        if ($red === 'facebook') {
-            $approvedScopes = $oauthUser->approvedScopes ?? null;
-            Log::info('Meta OAuth approved scopes', [
-                'red' => $red,
-                'user_id' => $userId,
-                'approved_scopes' => $approvedScopes,
-                'requested_scopes' => $this->scopesForRed($red),
-            ]);
-        }
+        Log::info('Meta OAuth approved scopes', [
+            'red' => $red,
+            'user_id' => $userId,
+            'approved_scopes' => $oauthUser->approvedScopes ?? null,
+            'requested_scopes' => $this->scopesForRed($red),
+        ]);
 
         $longLivedToken = $oauthUser->token;
         $tokenExpiresAt = !empty($oauthUser->expiresIn) ? now()->addSeconds((int) $oauthUser->expiresIn) : null;
 
-        if ($red === 'facebook') {
-            $tokenExchange = $this->exchangeForLongLivedToken((string) $oauthUser->token);
-            if (($tokenExchange['ok'] ?? false) === true) {
-                $longLivedToken = $tokenExchange['access_token'];
-                $tokenExpiresAt = !empty($tokenExchange['expires_in'])
-                    ? now()->addSeconds((int) $tokenExchange['expires_in'])
-                    : $tokenExpiresAt;
-            }
+        $tokenExchange = $this->meta()->exchangeForLongLivedToken((string) $oauthUser->token);
+        if (($tokenExchange['ok'] ?? false) === true) {
+            $longLivedToken = $tokenExchange['access_token'];
+            $tokenExpiresAt = !empty($tokenExchange['expires_in'])
+                ? now()->addSeconds((int) $tokenExchange['expires_in'])
+                : $tokenExpiresAt;
         }
 
-        // FIX: antes se pedía una sola página vía Http::get() sin seguir "paging.next".
-        // Si el usuario administra más de 25 páginas y la página vinculada a Instagram
-        // no está en el primer lote, el flujo fallaba con "no_business_account" aunque
-        // la cuenta estuviera bien vinculada. fetchAllFacebookPages() sigue la paginación.
-        $pages = $this->fetchAllFacebookPages($longLivedToken);
+        // Sigue "paging.next" para no perder paginas cuando la cuenta administra mas de 25.
+        $pages = $this->meta()->fetchAllFacebookPages($longLivedToken);
 
         if (empty($pages)) {
-            return redirect('/home?oauth=error&red=' . $red . '&msg=no_pages');
+            return $this->oauthErrorRedirect($red, 'no_pages');
         }
 
-        // FIX: antes se tomaba siempre $pages[0] sin ningún criterio. Si el usuario
-        // administra más de una Página, esto podía conectar la página equivocada de
-        // forma silenciosa. Como paso mínimo, si viene un "page_id" explícito en la
-        // request (por ejemplo desde un selector en el frontend) se prioriza esa
-        // página; si no, se mantiene el comportamiento anterior (primera página) pero
-        // ahora sobre la lista COMPLETA y paginada de páginas.
-        $requestedPageId = trim((string) $request->query('page_id', ''));
+        // Si viene un "page_id" explicito (query o sesion) se prioriza esa pagina;
+        // si no, se mantiene el comportamiento historico (primera pagina de la lista completa).
+        $requestedPageId = trim((string) ($request->query('page_id') ?: $request->session()->pull('social_oauth.facebook.page_id', '')));
         $page = $requestedPageId !== ''
             ? collect($pages)->first(fn ($item) => (string) data_get($item, 'id') === $requestedPageId)
             : null;
@@ -121,8 +126,8 @@ class SocialOAuthController extends Controller
         $pageToken = (string) ($page['access_token'] ?? '');
         $pageLink = $page['link'] ?? null;
 
-        if (empty($pageToken) || empty($pageId)) {
-            return redirect('/home');
+        if ($pageToken === '' || $pageId === '') {
+            return $this->oauthErrorRedirect($red, 'missing_page_token');
         }
 
         $this->upsertConnection([
@@ -137,29 +142,35 @@ class SocialOAuthController extends Controller
             'url_perfil' => $pageLink,
             'estado' => 1,
             'metadatos' => [
-                'page' => $page,
+                // El page access token ya se guarda en access_token; no se duplica en metadatos.
+                'page' => Arr::except($page, ['access_token']),
                 'oauth_user_id' => $oauthUser->id,
-                'available_pages' => collect($pages)->pluck('name', 'id'),
+                'oauth_user' => array_filter([
+                    'id' => $oauthUser->getId(),
+                    'name' => $oauthUser->getName(),
+                    'email' => $oauthUser->getEmail(),
+                ], fn ($value) => $value !== null && $value !== ''),
+                'available_pages' => collect($pages)->pluck('name', 'id')->toArray(),
             ],
             'ultimo_sync_at' => now(),
         ]);
 
-        return redirect('/home');
+        return redirect($this->meta()->oauthRedirectHome());
     }
 
     private function redirectToInstagram(Request $request)
     {
-        $clientId = (string) config('services.instagram.client_id');
-        if ($clientId === '') {
-            return redirect('/home?oauth=error&red=instagram&msg=missing_instagram_config');
+        $credentials = $this->meta()->instagramCredentials();
+        if ($credentials['client_id'] === '') {
+            return $this->oauthErrorRedirect('instagram', 'missing_instagram_config');
         }
 
         $state = bin2hex(random_bytes(32));
         $request->session()->put('social_oauth.instagram.state', $state);
 
         $query = http_build_query([
-            'client_id' => $clientId,
-            'redirect_uri' => (string) config('services.instagram.redirect'),
+            'client_id' => $credentials['client_id'],
+            'redirect_uri' => $credentials['redirect'],
             'response_type' => 'code',
             'scope' => implode(',', $this->scopesForRed('instagram')),
             'state' => $state,
@@ -180,31 +191,33 @@ class SocialOAuthController extends Controller
         $expectedState = (string) $request->session()->pull('social_oauth.instagram.state', '');
         $receivedState = (string) $request->query('state', '');
         if ($expectedState === '' || $receivedState === '' || !hash_equals($expectedState, $receivedState)) {
-            return redirect('/home?oauth=error&red=instagram&msg=invalid_state');
+            return $this->oauthErrorRedirect('instagram', 'invalid_state');
         }
 
         if ($request->filled('error')) {
-            return redirect('/home?oauth=error&red=instagram&msg=authorization_denied');
+            return $this->oauthErrorRedirect('instagram', 'authorization_denied');
         }
 
         $code = trim((string) $request->query('code', ''));
-        $code = preg_replace('/#_$/', '', $code);
+        $code = (string) preg_replace('/#_$/', '', $code);
         if ($code === '') {
-            return redirect('/home?oauth=error&red=instagram&msg=missing_code');
+            return $this->oauthErrorRedirect('instagram', 'missing_code');
         }
 
-        $clientId = (string) config('services.instagram.client_id');
-        $clientSecret = (string) config('services.instagram.client_secret');
+        $credentials = $this->meta()->instagramCredentials();
+        $clientId = $credentials['client_id'];
+        $clientSecret = $credentials['client_secret'];
         if ($clientId === '' || $clientSecret === '') {
-            return redirect('/home?oauth=error&red=instagram&msg=missing_instagram_config');
+            return $this->oauthErrorRedirect('instagram', 'missing_instagram_config');
         }
 
-        $redirectUri = (string) config('services.instagram.redirect');
-        $shortTokenResponse = Http::asForm()->post('https://api.instagram.com/oauth/access_token', [
+        $timeout = $this->meta()->httpTimeout();
+
+        $shortTokenResponse = Http::timeout($timeout)->asForm()->post('https://api.instagram.com/oauth/access_token', [
             'client_id' => $clientId,
             'client_secret' => $clientSecret,
             'grant_type' => 'authorization_code',
-            'redirect_uri' => $redirectUri,
+            'redirect_uri' => $credentials['redirect'],
             'code' => $code,
         ]);
         $shortTokenBody = $shortTokenResponse->json();
@@ -217,10 +230,10 @@ class SocialOAuthController extends Controller
                 'error' => data_get($shortTokenBody, 'error_message') ?? data_get($shortTokenBody, 'error.message'),
             ]);
 
-            return redirect('/home?oauth=error&red=instagram&msg=token_exchange');
+            return $this->oauthErrorRedirect('instagram', 'token_exchange');
         }
 
-        $longTokenResponse = Http::get('https://graph.instagram.com/access_token', [
+        $longTokenResponse = Http::timeout($timeout)->get('https://graph.instagram.com/access_token', [
             'grant_type' => 'ig_exchange_token',
             'client_secret' => $clientSecret,
             'access_token' => $shortLivedToken,
@@ -234,11 +247,10 @@ class SocialOAuthController extends Controller
                 'error' => data_get($longTokenBody, 'error.message') ?? data_get($longTokenBody, 'error.type'),
             ]);
 
-            return redirect('/home?oauth=error&red=instagram&msg=token_exchange');
+            return $this->oauthErrorRedirect('instagram', 'token_exchange');
         }
 
-        $version = (string) config('services.instagram.graph_version', 'v25.0');
-        $profileResponse = Http::get("https://graph.instagram.com/{$version}/me", [
+        $profileResponse = Http::timeout($timeout)->get($this->meta()->instagramGraphBase() . '/me', [
             'fields' => 'user_id,username,name,account_type,profile_picture_url',
             'access_token' => $accessToken,
         ]);
@@ -252,7 +264,7 @@ class SocialOAuthController extends Controller
                 'response' => $profileBody,
             ]);
 
-            return redirect('/home?oauth=error&red=instagram&msg=profile_lookup');
+            return $this->oauthErrorRedirect('instagram', 'profile_lookup');
         }
 
         $username = trim((string) data_get($profile, 'username', ''));
@@ -282,48 +294,7 @@ class SocialOAuthController extends Controller
             'ultimo_sync_at' => now(),
         ]);
 
-        return redirect('/home');
-    }
-
-    /**
-     * FIX: helper nuevo que reemplaza el Http::get('/me/accounts') suelto.
-     * Sigue "paging.next" hasta agotar los resultados, para no perder páginas
-     * cuando la cuenta administra más de 25 (límite por defecto de la Graph API).
-     */
-    private function fetchAllFacebookPages(string $accessToken): array
-    {
-        $pages = [];
-        $url = 'https://graph.facebook.com/v25.0/me/accounts';
-        $query = [
-            'fields' => 'id,name,access_token,link,connected_instagram_account{id,username}',
-            'access_token' => $accessToken,
-            'limit' => 100,
-        ];
-
-        do {
-            $response = Http::get($url, $query);
-            $body = $response->json();
-
-            if (!$response->successful()) {
-                Log::warning('Fallo al listar paginas de Facebook', [
-                    'http_status' => $response->status(),
-                    'raw' => $body,
-                ]);
-                break;
-            }
-
-            $pages = array_merge($pages, $body['data'] ?? []);
-
-            $next = $body['paging']['next'] ?? null;
-            if ($next) {
-                $url = $next;
-                $query = []; // la URL "next" ya trae todos los parametros necesarios
-            } else {
-                $next = null;
-            }
-        } while ($next);
-
-        return $pages;
+        return redirect($this->meta()->oauthRedirectHome());
     }
 
     private function scopesForRed(string $red): array
@@ -349,60 +320,33 @@ class SocialOAuthController extends Controller
         };
     }
 
-    // NOTA: se eliminaron handleInstagramCallback(), instagramIsConfigured(),
-    // instagramAuthorizeUrl(), exchangeInstagramCodeForToken() y
-    // exchangeInstagramLongLivedToken(). Ese bloque de código nunca se llamaba
-    // (callback() siempre resuelve 'instagram' con el driver 'facebook'), y
-    // apuntaba a la Instagram Basic Display API (api.instagram.com/oauth/authorize
-    // con scopes user_profile,user_media), que Meta deprecó en diciembre 2024.
-    // Si en el futuro necesitan el flujo "Business Login for Instagram" (sin
-    // Página de Facebook), hay que reescribirlo con los scopes vigentes:
-    // instagram_business_basic, instagram_business_manage_messages, etc.
-
+    /**
+     * Crea o actualiza la conexion respetando SoftDeletes y el indice unico
+     * (user_id, red, nombre_conexion), para no fallar con SQLSTATE[23000]
+     * al reconectar una cuenta eliminada o renombrada.
+     */
     private function upsertConnection(array $data): SocialConnection
     {
-        $match = [
-            'user_id' => $data['user_id'],
-            'red' => $data['red'],
-            'identificador' => $data['identificador'],
-        ];
+        $existing = SocialConnection::withTrashed()
+            ->where('user_id', $data['user_id'])
+            ->where('red', $data['red'])
+            ->where(function ($query) use ($data) {
+                $query->where('identificador', $data['identificador'])
+                    ->orWhere('nombre_conexion', $data['nombre_conexion']);
+            })
+            ->orderByRaw('identificador = ? desc', [$data['identificador']])
+            ->first();
 
-        return SocialConnection::updateOrCreate($match, $data);
-    }
-
-    private function exchangeForLongLivedToken(string $shortLivedToken): array
-    {
-        $clientId = (string) config('services.facebook.client_id');
-        $clientSecret = (string) config('services.facebook.client_secret');
-
-        if ($clientId === '' || $clientSecret === '') {
-            return [
-                'ok' => false,
-                'descripcion' => 'Faltan credenciales de Facebook en services.php.',
-            ];
+        if (!$existing) {
+            return SocialConnection::create($data);
         }
 
-        $response = Http::get('https://graph.facebook.com/v25.0/oauth/access_token', [
-            'grant_type' => 'fb_exchange_token',
-            'client_id' => $clientId,
-            'client_secret' => $clientSecret,
-            'fb_exchange_token' => $shortLivedToken,
-        ]);
-
-        $body = $response->json();
-
-        if (!$response->successful() || empty($body['access_token'])) {
-            return [
-                'ok' => false,
-                'descripcion' => $body['error']['message'] ?? 'No se pudo obtener un token de larga duración.',
-                'raw' => $body,
-            ];
+        if ($existing->trashed()) {
+            $existing->restore();
         }
 
-        return [
-            'ok' => true,
-            'access_token' => (string) $body['access_token'],
-            'expires_in' => $body['expires_in'] ?? null,
-        ];
+        $existing->update($data);
+
+        return $existing->fresh();
     }
 }

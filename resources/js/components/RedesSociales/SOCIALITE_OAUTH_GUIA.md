@@ -35,6 +35,7 @@ correspondiente). El flujo oculta el acceso con Facebook y fuerza el login de In
 - GET /home/RedesSociales/oauth/{red}/callback
 - POST /home/RedesSociales/publicar-prueba
 - PUT /home/RedesSociales/desconectar/{id}
+- GET /home/RedesSociales/diagnostico-token
 
 ## Publicacion de prueba
 
@@ -50,9 +51,10 @@ una cuenta profesional (Business o Creator) y los permisos `instagram_business_b
 y `instagram_business_content_publish` para identidad y publicación. El flujo también
 solicita `instagram_business_manage_messages` y `instagram_business_manage_comments`.
 Instagram Login también ofrece una API de mensajería sin Página, con
-`instagram_business_manage_messages` y eventos webhook. La bandeja de GK existente aún
-consulta Messenger Platform mediante un PAGE_ID y Page Access Token; falta integrar en
-ella el endpoint de conversaciones de Instagram Login. Para cuentas de terceros, Meta
+`instagram_business_manage_messages` y eventos webhook. La bandeja de GK usa Messenger Platform
+(PAGE_ID y Page Access Token) cuando la conexión está vinculada a una Página, y la API de
+conversaciones de Instagram Login (`graph.instagram.com/{version}/me/conversations`) cuando la
+conexión se creó con Instagram Login. Para cuentas de terceros, Meta
 puede exigir Advanced Access y App Review. La app debe ser de tipo Business y tener
 configurado el producto Instagram API with Instagram Login.
 

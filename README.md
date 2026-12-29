@@ -37,8 +37,11 @@ En el `composer.json` de tu proyecto Laravel (por ejemplo `nexora`), agrega el r
 Ejecuta en la terminal del proyecto principal:
 
 ```bash
-composer require gkcode-ok/gk-redes:dev-main
+composer require gkcode-ok/gk-redes:^1.1
 ```
+
+> **Desarrollo:** mientras trabajas sobre la rama principal puedes usar `composer require gkcode-ok/gk-redes:dev-main`
+> (equivale a `1.1.x-dev` gracias al `branch-alias` del paquete).
 
 > **Nota:** Gracias al *Package Auto-Discovery* de Laravel, el proveedor `GKCode\Redes\RedesServiceProvider` se registrará automáticamente sin necesidad de agregarlo manualmente en `config/app.php`.
 
@@ -62,6 +65,19 @@ php artisan migrate
 ```bash
 php artisan vendor:publish --tag=redes-config
 ```
+
+Opciones disponibles en `config/redes.php`:
+
+| Clave | Variable `.env` | Default | Descripción |
+| :--- | :--- | :--- | :--- |
+| `route_prefix` | `REDES_ROUTE_PREFIX` | `/home/RedesSociales` | Prefijo de todas las rutas |
+| `middleware` | — | `web, auth, verified, estadoverificar, blockip, isnotclient` | Middlewares de las rutas |
+| `oauth_redirect_home` | `REDES_OAUTH_REDIRECT_HOME` | `/home` | Destino tras el flujo OAuth |
+| `http_timeout` | `REDES_HTTP_TIMEOUT` | `15` | Timeout (s) de las llamadas a Meta |
+| `facebook.graph_version` | `FACEBOOK_GRAPH_VERSION` | `v25.0` | Versión de Graph API (Facebook) |
+| `instagram.graph_version` | `INSTAGRAM_GRAPH_VERSION` | `v25.0` | Versión de Graph API (Instagram) |
+
+> Si el proyecto no define `services.facebook`, el paquete usa las credenciales de `config/redes.php` como respaldo.
 
 ---
 
@@ -169,7 +185,38 @@ Todas las rutas se registran bajo el prefijo `/home/RedesSociales` con los middl
 | `GET` | `/home/RedesSociales/oauth/{red}/callback` | `RedesSociales.oauth.callback` | Callback de autorización OAuth |
 | `POST` | `/home/RedesSociales/publicar-prueba` | `RedesSociales.publicarPrueba` | Publicación en muros/feeds (imagen simple, carrusel o enlace) |
 | `PUT` | `/home/RedesSociales/desconectar/{id}` | `RedesSociales.desconectar` | Desconexión y revocación local de credenciales |
+| `GET` | `/home/RedesSociales/diagnostico-token` | `RedesSociales.diagnosticoToken` | Diagnóstico del token de una conexión (`?conexion_id=`) |
 | `GET` | `/home/RedesSociales/instagram/messages` | `RedesSociales.instagram.messages` | Bandeja de entrada de Instagram |
 | `POST` | `/home/RedesSociales/instagram/messages` | `RedesSociales.instagram.messages.send` | Enviar mensaje por Instagram |
 | `GET` | `/home/RedesSociales/facebook/messages` | `RedesSociales.facebook.messages` | Bandeja de entrada de Facebook |
 | `POST` | `/home/RedesSociales/facebook/messages` | `RedesSociales.facebook.messages.send` | Enviar mensaje por Facebook |
+
+---
+
+## 🏷️ Versionado y Releases (SemVer)
+
+El paquete sigue [Versionado Semántico](https://semver.org/lang/es/) (`MAJOR.MINOR.PATCH`) y mantiene un
+historial en [CHANGELOG.md](CHANGELOG.md). Composer obtiene las versiones desde los **tags de Git** del
+repositorio (no se agrega `version` en `composer.json`).
+
+Para publicar una versión (por ejemplo `1.1.0`):
+
+```bash
+git add -A
+git commit -m "chore(release): publicar versión v1.1.0"
+git tag -a v1.1.0 -m "Release v1.1.0"
+git push origin main --tags
+```
+
+En el proyecto anfitrión:
+
+```bash
+composer update gkcode-ok/gk-redes      # dentro de ^1.1
+composer require gkcode-ok/gk-redes:^1.2  # al subir de minor
+```
+
+| Cambio | Incremento |
+| :--- | :--- |
+| Correcciones compatibles | `PATCH` (1.0.0 → 1.0.1) |
+| Funcionalidad nueva compatible | `MINOR` (1.0.0 → 1.1.0) |
+| Cambios incompatibles (rutas, config, esquema) | `MAJOR` (1.0.0 → 2.0.0) |
